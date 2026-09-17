@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { readFile, stat } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { dirname, extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -32,9 +33,24 @@ async function sendFile(reply: FastifyReply, file: string) {
   return reply.send(body);
 }
 
+function resolveWebRoot() {
+  const configured = process.env.AIVY_WEB_DIST?.trim();
+  if (configured) return resolve(configured);
+
+  // Resolve from this compiled module instead of process.cwd().
+  // npm workspace commands run with cwd=/app/apps/api in production,
+  // while the portable image stores the frontend at /app/apps/web/dist.
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  return resolve(moduleDir, '../../web/dist');
+}
+
 export async function registerWebApp(app: FastifyInstance) {
-  const root = resolve(process.cwd(), 'apps/web/dist');
+  const root = resolveWebRoot();
   const index = resolve(root, 'index.html');
+
+  // Fail startup immediately if the production image is missing frontend assets.
+  // This makes the deployment healthcheck meaningful instead of returning a runtime 500 later.
+  await stat(index);
 
   app.get('/', async (_request, reply) => sendFile(reply, index));
 
