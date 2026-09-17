@@ -2,9 +2,10 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import { randomUUID } from 'node:crypto';
-import type { ChatRequest, ChatResponse, LoginRequest, ProviderName } from '@aivy/contracts';
+import type { ChatRequest, ChatResponse, LoginRequest, ProviderName, RegisterRequest } from '@aivy/contracts';
 import { registerWebApp } from './static.js';
 import { createSessionToken, requireUser, requireWorkspace, verifyPassword } from './auth.js';
+import { registerAccount } from './accounts.js';
 import {
   addKnowledge, addMessage, approveWorkflow, createConversation, createWorkflow, getAgent,
   getUserByEmail, initStore, listAgents, listAudit, listConversations, listKnowledge,
@@ -24,9 +25,7 @@ type ProviderResult = { text: string; provider: ProviderName; model: string };
 async function runProvider(input: ChatRequest, prompt: string, agentPrompt?: string): Promise<ProviderResult> {
   const provider = (process.env.AIVY_AI_PROVIDER || 'demo').toLowerCase() as ProviderName;
   const instructions = agentPrompt ? `${SYSTEM}\n\nACTIVE AGENT POLICY:\n${agentPrompt}` : SYSTEM;
-  if (provider === 'demo') {
-    return { provider, model: 'aivy-demo', text: `Aivy đã nhận yêu cầu trong workspace **${input.workspaceId}**:\n\n“${input.message.trim()}”\n\nNền tảng đã bật Authentication, Workspace RBAC, Conversation History, Knowledge Retrieval, Agents và Approval Workflow. AI Gateway hiện ở **demo mode**; cấu hình provider key trên server để kích hoạt model thật.` };
-  }
+  if (provider === 'demo') return { provider, model: 'aivy-demo', text: `Aivy đã nhận yêu cầu trong workspace **${input.workspaceId}**:\n\n“${input.message.trim()}”\n\nNền tảng đã bật Authentication, Workspace RBAC, Conversation History, Knowledge Retrieval, Agents và Approval Workflow. AI Gateway hiện ở **demo mode**; cấu hình provider key trên server để kích hoạt model thật.` };
 
   if (provider === 'openai') {
     const key = process.env.OPENAI_API_KEY; if (!key) throw new Error('OPENAI_API_KEY missing');
@@ -60,12 +59,31 @@ async function runProvider(input: ChatRequest, prompt: string, agentPrompt?: str
     if (!text) throw new Error('Anthropic empty response');
     return { provider, model, text };
   }
-
   throw new Error(`Unsupported provider: ${provider}`);
 }
 
-app.get('/health', async () => ({ status: 'ok', service: 'aivy-api', version: '0.2.0', provider: process.env.AIVY_AI_PROVIDER || 'demo', storage: storageMode(), authConfigured: Boolean(process.env.AIVY_BOOTSTRAP_PASSWORD_HASH && process.env.AIVY_SESSION_SECRET), timestamp: new Date().toISOString() }));
-app.get('/v1/meta', async () => ({ platform: 'Aivy Platform', architecture: 'multi-tenant-workspace', capabilities: ['auth', 'rbac', 'chat', 'conversation-history', 'knowledge-retrieval', 'agents', 'approval-workflows', 'audit', 'integrations', 'governance'], approvalDefault: 'required-for-external-actions', storageMode: storageMode(), authMode: 'signed-session' }));
+app.get('/health', async () => ({ status: 'ok', service: 'aivy-api', version: '0.3.0', provider: process.env.AIVY_AI_PROVIDER || 'demo', storage: storageMode(), authConfigured: Boolean(process.env.AIVY_BOOTSTRAP_PASSWORD_HASH && process.env.AIVY_SESSION_SECRET), timestamp: new Date().toISOString() }));
+app.get('/v1/meta', async () => ({ platform: 'Aivy Platform', architecture: 'multi-tenant-workspace', capabilities: ['auth', 'registration', 'rbac', 'chat', 'conversation-history', 'knowledge-retrieval', 'agents', 'approval-workflows', 'audit', 'integrations', 'governance'], approvalDefault: 'required-for-external-actions', storageMode: storageMode(), authMode: 'signed-session' }));
+
+app.post<{ Body: RegisterRequest }>('/v1/auth/register', async (request, reply) => {
+  const name = request.body?.name?.trim() || '';
+  const email = request.body?.email?.trim().toLowerCase() || '';
+  const password = request.body?.password || '';
+  if (name.length < 2 || name.length > 120) return reply.code(400).send({ error: 'Họ tên phải từ 2 đến 120 ký tự' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply.code(400).send({ error: 'Email không hợp lệ' });
+  if (password.length < 10) return reply.code(400).send({ error: 'Mật khẩu phải có ít nhất 10 ký tự' });
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) return reply.code(400).send({ error: 'Mật khẩu cần có cả chữ và số' });
+  try {
+    const registered = await registerAccount(name, email, password);
+    const token = createSessionToken(registered.user.id, registered.user.email);
+    reply.setCookie('aivy_session', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
+    return reply.code(201).send({ user: registered.user, workspaces: [registered.workspace], storageMode: storageMode() });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'EMAIL_EXISTS') return reply.code(409).send({ error: 'Email này đã được đăng ký' });
+    request.log.error({ err: error }, 'registration failed');
+    return reply.code(500).send({ error: 'Không thể tạo tài khoản lúc này' });
+  }
+});
 
 app.post<{ Body: LoginRequest }>('/v1/auth/login', async (request, reply) => {
   const email = request.body?.email?.trim().toLowerCase(); const password = request.body?.password || '';
