@@ -8,6 +8,7 @@ export interface Membership { userId: string; workspaceId: string; role: Role; }
 export interface UserProfile { id: string; email: string; name: string; }
 export interface SessionResponse { user: UserProfile; workspaces: Workspace[]; storageMode: 'postgres' | 'memory'; }
 export interface LoginRequest { email: string; password: string; }
+export interface RegisterRequest { name: string; email: string; password: string; }
 
 export interface Conversation { id: string; workspaceId: string; userId: string; title: string; createdAt: string; updatedAt: string; }
 export interface ChatMessage { id: string; conversationId: string; role: 'user' | 'assistant'; content: string; traceId?: string; createdAt: string; }
