@@ -1,4 +1,4 @@
-import { createHmac, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Role } from '@aivy/contracts';
 import { getMembershipRole, getUserById } from './store.js';
@@ -11,6 +11,12 @@ function secret() {
   const value = process.env.AIVY_SESSION_SECRET;
   if (!value || value.length < 32) throw new Error('AIVY_SESSION_SECRET must be configured with at least 32 characters');
   return value;
+}
+
+export function hashPassword(password: string) {
+  const salt = randomBytes(16).toString('hex');
+  const digest = scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${digest}`;
 }
 
 export function verifyPassword(password: string, encoded: string) {
