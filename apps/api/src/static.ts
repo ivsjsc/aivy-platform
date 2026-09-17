@@ -26,6 +26,8 @@ async function sendFile(reply: FastifyReply, file: string) {
   const ext = extname(file);
   reply.type(MIME[ext] || 'application/octet-stream');
   reply.header('x-content-type-options', 'nosniff');
+  reply.header('x-frame-options', 'SAMEORIGIN');
+  reply.header('referrer-policy', 'strict-origin-when-cross-origin');
   reply.header('cache-control', ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable');
   return reply.send(body);
 }
