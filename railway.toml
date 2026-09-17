@@ -1,6 +1,6 @@
 [build]
 builder = "NIXPACKS"
-buildCommand = "npm install --no-audit --no-fund && npm run build -w @aivy/contracts && npm run build -w @aivy/api"
+buildCommand = "npm install --include=dev --no-audit --no-fund && npm run build -w @aivy/contracts && npm run build -w @aivy/web && npm run build -w @aivy/api"
 
 [deploy]
 startCommand = "npm run start -w @aivy/api"
