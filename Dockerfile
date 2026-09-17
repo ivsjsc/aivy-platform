@@ -25,7 +25,8 @@ RUN npm install --omit=dev --no-audit --no-fund
 
 COPY --from=build /app/apps/api/dist apps/api/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
+COPY --from=build /app/apps/web/server.mjs apps/web/server.mjs
 COPY --from=build /app/packages/contracts/dist packages/contracts/dist
 
-EXPOSE 8787
+EXPOSE 8080 8787
 CMD ["npm", "run", "start", "-w", "@aivy/api"]
