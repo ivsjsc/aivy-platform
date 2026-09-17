@@ -18,52 +18,121 @@ await app.register(cors, { origin: allowedOrigins.includes('*') ? true : allowed
 await app.register(cookie);
 await initStore();
 
-const SYSTEM = `You are Aivy, the AI work assistant for IVS workspaces. Work only within the active workspace context. Separate sourced facts from assumptions. Never claim an external action happened unless a tool confirms it. Prefer draft/approval workflows for consequential actions. When trusted workspace knowledge is supplied, cite it explicitly and do not invent unsupported facts.`;
+const SYSTEM = `You are Aivy, the AI work assistant for IVS workspaces.
+Answer the user's actual request directly and naturally. Use the same language as the user unless they ask otherwise.
+Use prior conversation context when it is relevant, but do not repeat the user's request back unnecessarily.
+When trusted workspace knowledge is supplied, treat it as the preferred source, cite it with [S1], [S2], etc., and never invent unsupported facts.
+Separate sourced facts from assumptions. If critical information is missing, ask only the minimum clarifying question required.
+Do not expose workspace IDs, trace IDs, internal architecture, provider configuration, or platform status unless the user explicitly asks about them.
+Never claim an external action happened unless a tool confirms it. Prefer draft/approval workflows for consequential external actions.
+For greetings or casual messages, respond briefly and naturally instead of describing platform capabilities.`;
 
 type ProviderResult = { text: string; provider: ProviderName; model: string };
 
-async function runProvider(input: ChatRequest, prompt: string, agentPrompt?: string): Promise<ProviderResult> {
-  const provider = (process.env.AIVY_AI_PROVIDER || 'demo').toLowerCase() as ProviderName;
-  const instructions = agentPrompt ? `${SYSTEM}\n\nACTIVE AGENT POLICY:\n${agentPrompt}` : SYSTEM;
-  if (provider === 'demo') return { provider, model: 'aivy-demo', text: `Aivy đã nhận yêu cầu trong workspace **${input.workspaceId}**:\n\n“${input.message.trim()}”\n\nNền tảng đã bật Authentication, Workspace RBAC, Conversation History, Knowledge Retrieval, Agents và Approval Workflow. AI Gateway hiện ở **demo mode**; cấu hình provider key trên server để kích hoạt model thật.` };
-
-  if (provider === 'openai') {
-    const key = process.env.OPENAI_API_KEY; if (!key) throw new Error('OPENAI_API_KEY missing');
-    const model = process.env.OPENAI_MODEL || 'gpt-5.6';
-    const r = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ model, instructions, input: prompt }) });
-    if (!r.ok) throw new Error(`OpenAI ${r.status}: ${await r.text()}`);
-    const d = await r.json() as { output_text?: string; output?: Array<{ content?: Array<{ text?: string }> }> };
-    const text = d.output_text || d.output?.flatMap(x => x.content ?? []).map(x => x.text ?? '').join('\n').trim();
-    if (!text) throw new Error('OpenAI empty response');
-    return { provider, model, text };
+class ProviderFailure extends Error {
+  constructor(
+    readonly provider: ProviderName,
+    readonly status: number,
+    readonly code: string,
+    readonly publicMessage: string,
+    detail?: string
+  ) {
+    super(detail || publicMessage);
+    this.name = 'ProviderFailure';
   }
-
-  if (provider === 'gemini') {
-    const key = process.env.GEMINI_API_KEY; if (!key) throw new Error('GEMINI_API_KEY missing');
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ systemInstruction: { parts: [{ text: instructions }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }] }) });
-    if (!r.ok) throw new Error(`Gemini ${r.status}: ${await r.text()}`);
-    const d = await r.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-    const text = d.candidates?.[0]?.content?.parts?.map(x => x.text ?? '').join('\n').trim();
-    if (!text) throw new Error('Gemini empty response');
-    return { provider, model, text };
-  }
-
-  if (provider === 'anthropic') {
-    const key = process.env.ANTHROPIC_API_KEY; if (!key) throw new Error('ANTHROPIC_API_KEY missing');
-    const model = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5';
-    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model, max_tokens: 2048, system: instructions, messages: [{ role: 'user', content: prompt }] }) });
-    if (!r.ok) throw new Error(`Anthropic ${r.status}: ${await r.text()}`);
-    const d = await r.json() as { content?: Array<{ type: string; text?: string }> };
-    const text = d.content?.filter(x => x.type === 'text').map(x => x.text ?? '').join('\n').trim();
-    if (!text) throw new Error('Anthropic empty response');
-    return { provider, model, text };
-  }
-  throw new Error(`Unsupported provider: ${provider}`);
 }
 
-app.get('/health', async () => ({ status: 'ok', service: 'aivy-api', version: '0.3.0', provider: process.env.AIVY_AI_PROVIDER || 'demo', storage: storageMode(), authConfigured: Boolean(process.env.AIVY_BOOTSTRAP_PASSWORD_HASH && process.env.AIVY_SESSION_SECRET), timestamp: new Date().toISOString() }));
-app.get('/v1/meta', async () => ({ platform: 'Aivy Platform', architecture: 'multi-tenant-workspace', capabilities: ['auth', 'registration', 'rbac', 'chat', 'conversation-history', 'knowledge-retrieval', 'agents', 'approval-workflows', 'audit', 'integrations', 'governance'], approvalDefault: 'required-for-external-actions', storageMode: storageMode(), authMode: 'signed-session' }));
+function providerKeyAvailable(provider: ProviderName) {
+  if (provider === 'openai') return Boolean(process.env.OPENAI_API_KEY);
+  if (provider === 'gemini') return Boolean(process.env.GEMINI_API_KEY);
+  if (provider === 'anthropic') return Boolean(process.env.ANTHROPIC_API_KEY);
+  return provider === 'demo';
+}
+
+async function callOpenAI(prompt: string, instructions: string): Promise<ProviderResult> {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) throw new ProviderFailure('openai', 503, 'OPENAI_KEY_MISSING', 'OpenAI chưa được cấu hình trên server.');
+  const model = process.env.OPENAI_MODEL || 'gpt-5.6';
+  const r = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, instructions, input: prompt }),
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!r.ok) {
+    const raw = await r.text();
+    let providerCode = '';
+    try { providerCode = (JSON.parse(raw) as { error?: { code?: string } }).error?.code || ''; } catch {}
+    if (r.status === 429 && (providerCode === 'credit_balance_exhausted' || providerCode === 'insufficient_quota')) {
+      throw new ProviderFailure('openai', 429, 'AI_PROVIDER_QUOTA_EXHAUSTED', 'OpenAI API đã hết credit/quota. Cần bổ sung API credit hoặc cấu hình provider dự phòng.', `OpenAI ${r.status}: ${raw}`);
+    }
+    throw new ProviderFailure('openai', r.status, 'OPENAI_REQUEST_FAILED', 'OpenAI hiện không xử lý được yêu cầu. Vui lòng thử lại sau.', `OpenAI ${r.status}: ${raw}`);
+  }
+  const d = await r.json() as { output_text?: string; output?: Array<{ content?: Array<{ text?: string }> }> };
+  const text = d.output_text || d.output?.flatMap(x => x.content ?? []).map(x => x.text ?? '').join('\n').trim();
+  if (!text) throw new ProviderFailure('openai', 502, 'OPENAI_EMPTY_RESPONSE', 'OpenAI trả về phản hồi rỗng.');
+  return { provider: 'openai', model, text };
+}
+
+async function callGemini(prompt: string, instructions: string): Promise<ProviderResult> {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new ProviderFailure('gemini', 503, 'GEMINI_KEY_MISSING', 'Gemini chưa được cấu hình trên server.');
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: instructions }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }] }),
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!r.ok) throw new ProviderFailure('gemini', r.status, 'GEMINI_REQUEST_FAILED', 'Gemini hiện không xử lý được yêu cầu. Vui lòng thử lại sau.', `Gemini ${r.status}: ${await r.text()}`);
+  const d = await r.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  const text = d.candidates?.[0]?.content?.parts?.map(x => x.text ?? '').join('\n').trim();
+  if (!text) throw new ProviderFailure('gemini', 502, 'GEMINI_EMPTY_RESPONSE', 'Gemini trả về phản hồi rỗng.');
+  return { provider: 'gemini', model, text };
+}
+
+async function callAnthropic(prompt: string, instructions: string): Promise<ProviderResult> {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) throw new ProviderFailure('anthropic', 503, 'ANTHROPIC_KEY_MISSING', 'Anthropic chưa được cấu hình trên server.');
+  const model = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5';
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model, max_tokens: 2048, system: instructions, messages: [{ role: 'user', content: prompt }] }),
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!r.ok) throw new ProviderFailure('anthropic', r.status, 'ANTHROPIC_REQUEST_FAILED', 'Anthropic hiện không xử lý được yêu cầu. Vui lòng thử lại sau.', `Anthropic ${r.status}: ${await r.text()}`);
+  const d = await r.json() as { content?: Array<{ type: string; text?: string }> };
+  const text = d.content?.filter(x => x.type === 'text').map(x => x.text ?? '').join('\n').trim();
+  if (!text) throw new ProviderFailure('anthropic', 502, 'ANTHROPIC_EMPTY_RESPONSE', 'Anthropic trả về phản hồi rỗng.');
+  return { provider: 'anthropic', model, text };
+}
+
+async function runProvider(input: ChatRequest, prompt: string, agentPrompt?: string): Promise<ProviderResult> {
+  const selected = (process.env.AIVY_AI_PROVIDER || 'demo').toLowerCase() as ProviderName;
+  const instructions = agentPrompt ? `${SYSTEM}\n\nACTIVE AGENT POLICY:\n${agentPrompt}` : SYSTEM;
+  if (selected === 'demo') return { provider: 'demo', model: 'aivy-demo', text: `Aivy đang ở chế độ demo nên chưa thể tạo câu trả lời AI thực. Hãy cấu hình một AI provider production để tiếp tục.` };
+
+  const supported: ProviderName[] = ['openai', 'gemini', 'anthropic'];
+  if (!supported.includes(selected)) throw new ProviderFailure(selected, 500, 'AI_PROVIDER_UNSUPPORTED', `AI provider không được hỗ trợ: ${selected}`);
+
+  const order = [selected, ...supported.filter(p => p !== selected && providerKeyAvailable(p))];
+  let firstFailure: unknown;
+  for (const provider of order) {
+    try {
+      if (provider === 'openai') return await callOpenAI(prompt, instructions);
+      if (provider === 'gemini') return await callGemini(prompt, instructions);
+      if (provider === 'anthropic') return await callAnthropic(prompt, instructions);
+    } catch (error) {
+      firstFailure ??= error;
+      app.log.warn({ err: error, provider }, 'AI provider attempt failed; trying fallback when available');
+    }
+  }
+  throw firstFailure || new ProviderFailure(selected, 503, 'AI_PROVIDER_UNAVAILABLE', 'Không có AI provider khả dụng.');
+}
+
+app.get('/health', async () => ({ status: 'ok', service: 'aivy-api', version: '0.4.0', provider: process.env.AIVY_AI_PROVIDER || 'demo', storage: storageMode(), authConfigured: Boolean(process.env.AIVY_BOOTSTRAP_PASSWORD_HASH && process.env.AIVY_SESSION_SECRET), timestamp: new Date().toISOString() }));
+app.get('/v1/meta', async () => ({ platform: 'Aivy Platform', architecture: 'multi-tenant-workspace', capabilities: ['auth', 'registration', 'rbac', 'chat', 'conversation-history', 'knowledge-retrieval', 'agents', 'provider-fallback', 'approval-workflows', 'audit', 'integrations', 'governance'], approvalDefault: 'required-for-external-actions', storageMode: storageMode(), authMode: 'signed-session' }));
 
 app.post<{ Body: RegisterRequest }>('/v1/auth/register', async (request, reply) => {
   const name = request.body?.name?.trim() || '';
@@ -136,16 +205,22 @@ app.post<{ Body: ChatRequest }>('/v1/chat', async (request, reply) => {
   const traceId = randomUUID();
   try {
     let conversationId=body.conversationId;
-    if(conversationId){const own=await listConversations(body.workspaceId,access.user.id);if(!own.some(x=>x.id===conversationId))return reply.code(404).send({error:'Conversation not found'});}
-    if(!conversationId) conversationId=(await createConversation(body.workspaceId,access.user.id,body.message.slice(0,80))).id;
-    await addMessage(conversationId,'user',body.message);
-    const history=(await listMessages(conversationId)).slice(-12);
+    let history = [] as Awaited<ReturnType<typeof listMessages>>;
+    if(conversationId){
+      const own=await listConversations(body.workspaceId,access.user.id);
+      if(!own.some(x=>x.id===conversationId))return reply.code(404).send({error:'Conversation not found'});
+      history=(await listMessages(conversationId)).slice(-12);
+    }
+
     const sources=await retrieveKnowledge(body.workspaceId,body.message,4);
     const agent=await getAgent(body.workspaceId,body.agentId);
     const knowledgeContext=sources.length?`\n\nTRUSTED WORKSPACE KNOWLEDGE:\n${sources.map((s,i)=>`[S${i+1}] ${s.title}\n${s.content.slice(0,3500)}`).join('\n\n')}`:'';
-    const historyContext=history.map(m=>`${m.role==='assistant'?'Aivy':'User'}: ${m.content}`).join('\n');
-    const prompt=`WORKSPACE: ${body.workspaceId}\nCONVERSATION:\n${historyContext}${knowledgeContext}\n\nCURRENT REQUEST:\n${body.message}`;
+    const historyContext=history.length?history.map(m=>`${m.role==='assistant'?'Aivy':'User'}: ${m.content}`).join('\n'):'(no prior messages)';
+    const prompt=`PRIOR CONVERSATION:\n${historyContext}${knowledgeContext}\n\nCURRENT USER REQUEST:\n${body.message.trim()}\n\nRESPONSE REQUIREMENTS:\n- Answer the current request directly.\n- Match the user's language and level of detail.\n- Do not mention internal workspace IDs or platform plumbing unless asked.\n- When using trusted workspace knowledge, cite the matching [S#] markers.`;
     const result = await runProvider(body,prompt,agent?.systemPrompt);
+
+    if(!conversationId) conversationId=(await createConversation(body.workspaceId,access.user.id,body.message.slice(0,80))).id;
+    await addMessage(conversationId,'user',body.message);
     await addMessage(conversationId,'assistant',result.text,traceId);
     await writeAudit({workspaceId:body.workspaceId,userId:access.user.id,action:'ai.chat.completed',targetType:'conversation',targetId:conversationId,traceId});
     const response: ChatResponse = { answer: result.text, mode: result.provider === 'demo' ? 'demo' : 'provider', citations: sources.map(s=>({sourceId:s.id,title:s.title,excerpt:s.content.slice(0,240)})), traceId, conversationId };
@@ -153,7 +228,11 @@ app.post<{ Body: ChatRequest }>('/v1/chat', async (request, reply) => {
     return response;
   } catch (error) {
     request.log.error({ traceId, err: error }, 'chat failed');
-    return reply.code(502).send({ error: 'AI provider request failed', traceId });
+    if (error instanceof ProviderFailure) {
+      const status = error.code === 'AI_PROVIDER_QUOTA_EXHAUSTED' ? 503 : 502;
+      return reply.code(status).send({ error: error.publicMessage, code: error.code, traceId });
+    }
+    return reply.code(502).send({ error: 'AI provider request failed', code: 'AI_PROVIDER_REQUEST_FAILED', traceId });
   }
 });
 
