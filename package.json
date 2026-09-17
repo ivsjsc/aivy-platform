@@ -7,7 +7,7 @@
     "dev:web": "npm run dev -w @aivy/web",
     "dev:api": "npm run dev -w @aivy/api",
     "build": "npm run build -w @aivy/contracts && npm run build -w @aivy/api && npm run build -w @aivy/web",
-    "typecheck": "npm run typecheck -w @aivy/contracts && npm run typecheck -w @aivy/api && npm run typecheck -w @aivy/web"
+    "typecheck": "npm run build -w @aivy/contracts && npm run typecheck -w @aivy/api && npm run typecheck -w @aivy/web"
   },
   "engines": {"node": ">=20"}
 }
