@@ -36,91 +36,15 @@ export function storageMode() {
 export async function initStore() {
   const url = process.env.DATABASE_URL?.trim();
   if (url) {
-    sql = postgres(url, { max: 5, idle_timeout: 20, connect_timeout: 15, ssl: process.env.DATABASE_SSL === 'disable' ? false : 'require' });
-    await sql.unsafe(`
-      create table if not exists aivy_users (
-        id text primary key,
-        email text unique not null,
-        name text not null,
-        password_hash text not null,
-        created_at timestamptz not null default now()
-      );
-      create table if not exists aivy_organizations (
-        id text primary key,
-        name text not null,
-        slug text unique not null,
-        created_at timestamptz not null default now()
-      );
-      create table if not exists aivy_workspaces (
-        id text primary key,
-        organization_id text not null references aivy_organizations(id),
-        name text not null,
-        slug text unique not null,
-        created_at timestamptz not null default now()
-      );
-      create table if not exists aivy_memberships (
-        user_id text not null references aivy_users(id),
-        workspace_id text not null references aivy_workspaces(id),
-        role text not null,
-        primary key (user_id, workspace_id)
-      );
-      create table if not exists aivy_conversations (
-        id text primary key,
-        workspace_id text not null references aivy_workspaces(id),
-        user_id text not null references aivy_users(id),
-        title text not null,
-        created_at timestamptz not null default now(),
-        updated_at timestamptz not null default now()
-      );
-      create table if not exists aivy_messages (
-        id text primary key,
-        conversation_id text not null references aivy_conversations(id) on delete cascade,
-        role text not null,
-        content text not null,
-        trace_id text,
-        created_at timestamptz not null default now()
-      );
-      create table if not exists aivy_knowledge_sources (
-        id text primary key,
-        workspace_id text not null references aivy_workspaces(id),
-        title text not null,
-        content text not null,
-        source_type text not null,
-        created_by text not null references aivy_users(id),
-        created_at timestamptz not null default now()
-      );
-      create table if not exists aivy_agents (
-        id text primary key,
-        workspace_id text not null references aivy_workspaces(id),
-        name text not null,
-        description text not null,
-        system_prompt text not null,
-        enabled boolean not null default true
-      );
-      create table if not exists aivy_workflows (
-        id text primary key,
-        workspace_id text not null references aivy_workspaces(id),
-        name text not null,
-        trigger_text text not null,
-        action_text text not null,
-        status text not null,
-        created_by text not null references aivy_users(id),
-        created_at timestamptz not null default now()
-      );
-      create table if not exists aivy_audit_events (
-        id text primary key,
-        workspace_id text,
-        user_id text,
-        action text not null,
-        target_type text,
-        target_id text,
-        trace_id text,
-        created_at timestamptz not null default now()
-      );
-      create index if not exists idx_aivy_messages_conversation on aivy_messages(conversation_id, created_at);
-      create index if not exists idx_aivy_knowledge_workspace on aivy_knowledge_sources(workspace_id, created_at desc);
-      create index if not exists idx_aivy_audit_workspace on aivy_audit_events(workspace_id, created_at desc);
-    `);
+    sql = postgres(url, {
+      max: 5,
+      idle_timeout: 20,
+      connect_timeout: 15,
+      ssl: process.env.DATABASE_SSL === 'disable' ? false : 'require'
+    });
+    // Production schema changes are applied through versioned migrations only.
+    // Startup verifies connectivity but never mutates database structure.
+    await sql`select 1 as ready`;
   }
   await seedFoundation();
 }
