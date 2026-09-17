@@ -93,6 +93,10 @@
     const style = document.createElement('style');
     style.id = 'aivy-chat-enhancement-styles';
     style.textContent = `
+      .message.user{width:fit-content;max-width:min(780px,88%);padding:0;color:inherit;margin-left:auto;align-items:flex-start}
+      .message.user .avatar{width:32px;height:32px;flex:0 0 32px!important;text-align:center}
+      .message.user>div:last-child{flex:0 1 auto!important;min-width:0;text-align:left}
+      .message.user>div:last-child p{width:auto;max-width:100%;overflow-wrap:anywhere}
       .composer textarea{min-height:44px;max-height:160px;line-height:1.5;transition:height .12s ease;padding:2px 0 8px}
       .composer>div{gap:10px;align-items:center}
       .composer>div>span:first-child:not(.chat-shortcut){display:none}
@@ -102,7 +106,7 @@
       .inline-error{display:flex;align-items:center;justify-content:space-between;gap:12px;line-height:1.45}
       .chat-retry{flex:0 0 auto;border:1px solid #d7a9af;background:#fff;color:#8b2530;border-radius:7px;padding:5px 9px;font-size:9px;font-weight:700;cursor:pointer}
       .chat-retry:hover{background:#fff7f8}
-      @media(max-width:760px){.chat-shortcut{font-size:8px}.composer textarea{font-size:16px}.inline-error{align-items:flex-start;flex-direction:column}}
+      @media(max-width:760px){.message.user{max-width:94%}.chat-shortcut{font-size:8px}.composer textarea{font-size:16px}.inline-error{align-items:flex-start;flex-direction:column}}
     `;
     document.head.appendChild(style);
   }
