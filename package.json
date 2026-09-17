@@ -9,5 +9,6 @@
     "build": "npm run build -w @aivy/contracts && npm run build -w @aivy/api && npm run build -w @aivy/web",
     "typecheck": "npm run build -w @aivy/contracts && npm run typecheck -w @aivy/api && npm run typecheck -w @aivy/web"
   },
-  "engines": {"node": ">=20"}
+  "engines": {"node": ">=22 <23"},
+  "packageManager": "npm@10.9.2"
 }
