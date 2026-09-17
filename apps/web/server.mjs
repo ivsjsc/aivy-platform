@@ -1,3 +1,4 @@
+// Aivy production web server: static SPA + same-origin API proxy.
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
