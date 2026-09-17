@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { randomUUID } from 'node:crypto';
 import type { ChatRequest, ChatResponse, ProviderName } from '@aivy/contracts';
+import { registerWebApp } from './static.js';
 
 const app = Fastify({ logger: true });
 const allowedOrigins = (process.env.AIVY_ALLOWED_ORIGINS || '*').split(',').map(v => v.trim()).filter(Boolean);
@@ -70,4 +71,5 @@ app.post<{ Body: ChatRequest }>('/v1/chat', async (request, reply) => {
   }
 });
 
+await registerWebApp(app);
 await app.listen({ port: Number(process.env.PORT || 8787), host: '0.0.0.0' });
