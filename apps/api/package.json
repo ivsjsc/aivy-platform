@@ -1,6 +1,6 @@
 {
   "name": "@aivy/api",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,8 +11,10 @@
   },
   "dependencies": {
     "@aivy/contracts": "*",
+    "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.2",
-    "fastify": "^5.2.1"
+    "fastify": "^5.2.1",
+    "postgres": "^3.4.7"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
