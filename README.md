@@ -12,6 +12,10 @@ Aivy Platform is the shared AI foundation for the IVS ecosystem: **AI Assistant 
 - Railway API deployment configuration
 - Cloudflare Pages compatible web build + SPA fallback
 
+## Target deployment
+- Web: Cloudflare Pages
+- API / AI Gateway: Railway
+
 ## Local
 ```bash
 cp .env.example .env
