@@ -2,6 +2,10 @@
 
 Aivy Platform is the shared AI foundation for the IVS ecosystem: **AI Assistant + Knowledge Workspace + Workflow Automation**.
 
+## Trace a workspace request
+
+Read the [Fastify entry point](apps/api/src/index.ts) alongside [identity handling](apps/api/src/auth.ts) and [storage](apps/api/src/store.ts). For any new AI feature, trace which account owns the request, which workspace supplies context and where the result is saved. Check access again after switching workspaces.
+
 ## Foundation implemented
 - Multi-tenant domain: Organization → Workspace → Membership/RBAC
 - Responsive workspace UI: Dashboard, Chat, Knowledge, Agents, Workflows, Integrations, Governance
