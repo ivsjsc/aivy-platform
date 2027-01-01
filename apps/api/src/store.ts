@@ -3,7 +3,7 @@ import postgres from 'postgres';
 import { randomUUID } from 'node:crypto';
 import type { Role } from '@aivy/contracts';
 
-export type UserRecord = { id: string; email: string; name: string; passwordHash: string };
+export type UserRecord = { id: string; email: string; name: string; passwordHash: string; sessionVersion: number };
 export type WorkspaceAccess = { id: string; organizationId: string; name: string; slug: string; role: Role };
 export type ConversationRecord = { id: string; workspaceId: string; userId: string; title: string; createdAt: string; updatedAt: string };
 export type MessageRecord = { id: string; conversationId: string; role: 'user' | 'assistant'; content: string; traceId?: string; createdAt: string };
@@ -15,6 +15,8 @@ export type AuditRecord = { id: string; workspaceId?: string; userId?: string; a
 type SqlClient = ReturnType<typeof postgres>;
 let sql: SqlClient | null = null;
 
+type AuthChallenge = { tokenHash:string; purpose:'password_reset'|'email_verification'; email:string; userId?:string; delivery:'email'|'owner_verified'; expiresAt:string; consumedAt?:string };
+const authChallenges = new Map<string,AuthChallenge>();
 const requestLimits = new Map<string, number>();
 const memory = {
   users: new Map<string, UserRecord>(),
@@ -56,7 +58,7 @@ async function seedFoundation() {
   const ownerEmail = (env('AIVY_BOOTSTRAP_EMAIL') || 'admin@aivy.local').trim().toLowerCase();
   const ownerName = env('AIVY_BOOTSTRAP_NAME') || 'Aivy Owner';
   const passwordHash = env('AIVY_BOOTSTRAP_PASSWORD_HASH') || '';
-  const owner: UserRecord = { id: 'user-owner', email: ownerEmail, name: ownerName, passwordHash };
+  const owner: UserRecord = { id: 'user-owner', email: ownerEmail, name: ownerName, passwordHash, sessionVersion: 0 };
   const workspace: WorkspaceAccess = { id: 'ivs-core', organizationId: 'org-ivs', name: 'IVS Core Workspace', slug: 'ivs-core', role: 'owner' };
 
   if (sql) {
@@ -94,18 +96,18 @@ function foundationAgents(workspaceId: string): AgentRecord[] {
 export async function getUserByEmail(email: string): Promise<UserRecord | null> {
   const normalized = email.trim().toLowerCase();
   if (sql) {
-    const rows = await sql<{ id: string; email: string; name: string; password_hash: string }[]>`select id,email,name,password_hash from aivy_users where email=${normalized} limit 1`;
+    const rows = await sql<{ id: string; email: string; name: string; password_hash: string; session_version: number }[]>`select id,email,name,password_hash,session_version from aivy_users where email=${normalized} limit 1`;
     const row = rows[0];
-    return row ? { id: row.id, email: row.email, name: row.name, passwordHash: row.password_hash } : null;
+    return row ? { id: row.id, email: row.email, name: row.name, passwordHash: row.password_hash, sessionVersion: row.session_version } : null;
   }
   return memory.users.get(normalized) || null;
 }
 
 export async function getUserById(id: string): Promise<UserRecord | null> {
   if (sql) {
-    const rows = await sql<{ id: string; email: string; name: string; password_hash: string }[]>`select id,email,name,password_hash from aivy_users where id=${id} limit 1`;
+    const rows = await sql<{ id: string; email: string; name: string; password_hash: string; session_version: number }[]>`select id,email,name,password_hash,session_version from aivy_users where id=${id} limit 1`;
     const row = rows[0];
-    return row ? { id: row.id, email: row.email, name: row.name, passwordHash: row.password_hash } : null;
+    return row ? { id: row.id, email: row.email, name: row.name, passwordHash: row.password_hash, sessionVersion: row.session_version } : null;
   }
   return [...memory.users.values()].find(x => x.id === id) || null;
 }
@@ -229,4 +231,39 @@ export async function consumeLimit(scope: string, keyHash: string, windowSeconds
   if(count>=limit)return false;
   if(requestLimits.size>10000)requestLimits.clear();
   requestLimits.set(key,count+1);return true;
+}
+
+
+export async function createAuthChallenge(challenge: AuthChallenge) {
+  if (sql) {
+    await sql`insert into aivy_auth_challenges(token_hash,purpose,user_id,email,delivery_channel,expires_at)
+      values (${challenge.tokenHash},${challenge.purpose},${challenge.userId||null},${challenge.email},${challenge.delivery},${challenge.expiresAt})`;
+  } else authChallenges.set(challenge.tokenHash,challenge);
+}
+export async function resetPasswordWithToken(tokenHash:string, makePasswordHash:()=>string):Promise<boolean> {
+  if (sql) return await sql.begin(async tx => {
+    const [candidate] = await tx<{user_id:string}[]>`select user_id from aivy_auth_challenges where token_hash=${tokenHash}
+      and purpose='password_reset' and consumed_at is null and expires_at>now()`;
+    if (!candidate?.user_id) return false;
+    // Lock the user before consuming any token: two different valid reset links cannot race.
+    const [user] = await tx<{id:string;email:string}[]>`select id,email from aivy_users where id=${candidate.user_id} for update`;
+    if (!user) return false;
+    const [challenge] = await tx<{delivery_channel:string}[]>`update aivy_auth_challenges set consumed_at=now()
+      where token_hash=${tokenHash} and purpose='password_reset' and user_id=${user.id} and email=${user.email}
+      and consumed_at is null and expires_at>now() returning delivery_channel`;
+    if(!challenge)return false;
+    await tx`update aivy_users set password_hash=${makePasswordHash()},session_version=session_version+1,
+      email_verified_at=case when ${challenge.delivery_channel}='email' then coalesce(email_verified_at,now()) else email_verified_at end where id=${user.id}`;
+    await tx`update aivy_auth_challenges set consumed_at=now() where user_id=${user.id} and purpose='password_reset' and consumed_at is null`;
+    await tx`insert into aivy_audit_events(id,user_id,action,target_type,target_id) values (${randomUUID()},${user.id},'auth.password.reset','user',${user.id})`;
+    return true;
+  });
+  const challenge=authChallenges.get(tokenHash);
+  if(!challenge||challenge.purpose!=='password_reset'||challenge.consumedAt||Date.parse(challenge.expiresAt)<=Date.now())return false;
+  const user=memory.users.get(challenge.email);
+  if(!user||user.id!==challenge.userId)return false;
+  user.passwordHash=makePasswordHash();user.sessionVersion++;
+  for(const item of authChallenges.values())if(item.userId===user.id&&item.purpose==='password_reset')item.consumedAt=now();
+  await writeAudit({userId:user.id,action:'auth.password.reset',targetType:'user',targetId:user.id});
+  return true;
 }
