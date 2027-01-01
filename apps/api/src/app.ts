@@ -22,6 +22,15 @@ if (env('NODE_ENV') === 'production') {
 const allowedOrigins = (env('AIVY_ALLOWED_ORIGINS') || (env('NODE_ENV') === 'production' ? 'https://aivy.ivstech.store' : 'http://localhost:5173')).split(',').map(v => v.trim()).filter(Boolean);
 await app.register(cors, { origin: allowedOrigins.includes('*') ? true : allowedOrigins, credentials: !allowedOrigins.includes('*') });
 await app.register(cookie);
+app.setErrorHandler((error, request, reply) => {
+  const failure = error && typeof error === 'object' ? error as {statusCode?:number;code?:string;message?:string} : {};
+  const status = typeof failure.statusCode === 'number' ? failure.statusCode : 500;
+  if (status >= 500) {
+    request.log.error({code: typeof failure.code === 'string' ? failure.code : 'INTERNAL_ERROR'}, 'API request failed');
+    return reply.code(status).send({error:'Không thể xử lý yêu cầu lúc này',code:'INTERNAL_ERROR'});
+  }
+  return reply.code(status).send({ error: failure.message || 'Invalid request' });
+});
 app.addHook('onRequest', async (request, reply) => {
   reply.header('cache-control', 'no-store');
   const origin = request.headers.origin;

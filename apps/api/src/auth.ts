@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { env } from './config.js';
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
