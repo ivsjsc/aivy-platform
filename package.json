@@ -2,13 +2,22 @@
   "name": "aivy-platform",
   "version": "0.1.0",
   "private": true,
-  "workspaces": ["apps/*", "packages/*"],
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
     "dev:web": "npm run dev -w @aivy/web",
     "dev:api": "npm run dev -w @aivy/api",
     "build": "npm run build -w @aivy/contracts && npm run build -w @aivy/api && npm run build -w @aivy/web",
-    "typecheck": "npm run build -w @aivy/contracts && npm run typecheck -w @aivy/api && npm run typecheck -w @aivy/web"
+    "typecheck": "npm run build -w @aivy/contracts && npm run typecheck -w @aivy/api && npm run typecheck -w @aivy/web",
+    "build:edge": "node scripts/build-edge.mjs"
   },
-  "engines": {"node": ">=22 <23"},
-  "packageManager": "npm@10.9.2"
+  "engines": {
+    "node": ">=22 <23"
+  },
+  "packageManager": "npm@10.9.2",
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
 }

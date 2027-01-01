@@ -1,3 +1,4 @@
+import { env } from './config.js';
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Role } from '@aivy/contracts';
@@ -8,7 +9,7 @@ export type SessionPayload = { userId: string; email: string; exp: number };
 const roleRank: Record<Role, number> = { viewer: 1, member: 2, admin: 3, owner: 4 };
 
 function secret() {
-  const value = process.env.AIVY_SESSION_SECRET;
+  const value = env('AIVY_SESSION_SECRET');
   if (!value || value.length < 32) throw new Error('AIVY_SESSION_SECRET must be configured with at least 32 characters');
   return value;
 }

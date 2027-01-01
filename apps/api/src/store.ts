@@ -1,3 +1,4 @@
+import { env } from './config.js';
 import postgres from 'postgres';
 import { randomUUID } from 'node:crypto';
 import type { Role } from '@aivy/contracts';
@@ -14,6 +15,7 @@ export type AuditRecord = { id: string; workspaceId?: string; userId?: string; a
 type SqlClient = ReturnType<typeof postgres>;
 let sql: SqlClient | null = null;
 
+const requestLimits = new Map<string, number>();
 const memory = {
   users: new Map<string, UserRecord>(),
   workspaces: new Map<string, WorkspaceAccess>(),
@@ -34,25 +36,26 @@ export function storageMode() {
 }
 
 export async function initStore() {
-  const url = process.env.DATABASE_URL?.trim();
+  const url = env('DATABASE_URL')?.trim();
   if (url) {
     sql = postgres(url, {
-      max: 5,
+      max: Number(env('AIVY_DB_POOL_SIZE') || 5),
+      prepare: env('AIVY_DB_PREPARE') !== 'false',
       idle_timeout: 20,
       connect_timeout: 15,
-      ssl: process.env.DATABASE_SSL === 'disable' ? false : 'require'
+      ssl: env('DATABASE_SSL') === 'disable' ? false : 'require'
     });
     // Production schema changes are applied through versioned migrations only.
     // Startup verifies connectivity but never mutates database structure.
     await sql`select 1 as ready`;
   }
-  await seedFoundation();
+  if (env('AIVY_SKIP_BOOTSTRAP') !== 'true') await seedFoundation();
 }
 
 async function seedFoundation() {
-  const ownerEmail = (process.env.AIVY_BOOTSTRAP_EMAIL || 'admin@aivy.local').trim().toLowerCase();
-  const ownerName = process.env.AIVY_BOOTSTRAP_NAME || 'Aivy Owner';
-  const passwordHash = process.env.AIVY_BOOTSTRAP_PASSWORD_HASH || '';
+  const ownerEmail = (env('AIVY_BOOTSTRAP_EMAIL') || 'admin@aivy.local').trim().toLowerCase();
+  const ownerName = env('AIVY_BOOTSTRAP_NAME') || 'Aivy Owner';
+  const passwordHash = env('AIVY_BOOTSTRAP_PASSWORD_HASH') || '';
   const owner: UserRecord = { id: 'user-owner', email: ownerEmail, name: ownerName, passwordHash };
   const workspace: WorkspaceAccess = { id: 'ivs-core', organizationId: 'org-ivs', name: 'IVS Core Workspace', slug: 'ivs-core', role: 'owner' };
 
@@ -209,3 +212,21 @@ export async function approveWorkflow(workspaceId:string,id:string):Promise<Work
 export async function writeAudit(input:Omit<AuditRecord,'id'|'createdAt'>){const record:AuditRecord={id:randomUUID(),createdAt:now(),...input};if(sql)await sql`insert into aivy_audit_events (id,workspace_id,user_id,action,target_type,target_id,trace_id) values (${record.id},${record.workspaceId||null},${record.userId||null},${record.action},${record.targetType||null},${record.targetId||null},${record.traceId||null})`;else memory.audit.push(record);return record;}
 
 export async function listAudit(workspaceId:string):Promise<AuditRecord[]>{if(sql){const rows=await sql<{id:string;workspace_id:string|null;user_id:string|null;action:string;target_type:string|null;target_id:string|null;trace_id:string|null;created_at:string}[]>`select * from aivy_audit_events where workspace_id=${workspaceId} order by created_at desc limit 200`;return rows.map(r=>({id:r.id,workspaceId:r.workspace_id||undefined,userId:r.user_id||undefined,action:r.action,targetType:r.target_type||undefined,targetId:r.target_id||undefined,traceId:r.trace_id||undefined,createdAt:new Date(r.created_at).toISOString()}));}return memory.audit.filter(x=>x.workspaceId===workspaceId).slice().reverse().slice(0,200);}
+
+// PostgreSQL UPSERT serializes concurrent requests, including separate edge instances.
+export async function consumeLimit(scope: string, keyHash: string, windowSeconds: number, limit: number): Promise<boolean> {
+  const bucket = Math.floor(Date.now() / (windowSeconds * 1000));
+  if (sql) {
+    const rows = await sql<{count:number}[]>`insert into aivy_request_limits (scope,key_hash,bucket,count)
+      values (${scope},${keyHash},${bucket},1)
+      on conflict (scope,key_hash,bucket) do update set count=aivy_request_limits.count+1
+      where aivy_request_limits.count < ${limit}
+      returning count`;
+    return rows.length > 0;
+  }
+  const key = scope+':'+keyHash+':'+bucket;
+  const count=requestLimits.get(key)||0;
+  if(count>=limit)return false;
+  if(requestLimits.size>10000)requestLimits.clear();
+  requestLimits.set(key,count+1);return true;
+}

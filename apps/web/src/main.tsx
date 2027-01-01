@@ -8,14 +8,28 @@ type View = 'Overview' | 'Aivy Chat' | 'Knowledge' | 'Agents' | 'Workflows' | 'I
 const navigation: Array<[View, any]> = [['Overview', Gauge], ['Aivy Chat', MessageSquareText], ['Knowledge', Database], ['Agents', Bot], ['Workflows', Workflow], ['Integrations', Plug], ['Governance', ShieldCheck]];
 const API_BASE = (import.meta.env.VITE_AIVY_API_URL || '').replace(/\/$/, '');
 
+class ApiError extends Error { constructor(message:string, readonly status:number) { super(message); } }
 async function api<T>(path:string, init?:RequestInit):Promise<T>{
-  const r=await fetch(`${API_BASE}${path}`,{credentials:'include',...init,headers:{'content-type':'application/json',...(init?.headers||{})}});
-  if(!r.ok){let message=`HTTP ${r.status}`;try{const d=await r.json() as {error?:string};message=d.error||message;}catch{}throw new Error(message);}return r.json() as Promise<T>;
+  let r:Response;
+  try { r=await fetch(`${API_BASE}${path}`,{credentials:'include',...init,headers:{...(init?.body?{'content-type':'application/json'}:{}),...(init?.headers||{})}}); }
+  catch { throw new ApiError('Không thể kết nối đến máy chủ Aivy. Vui lòng thử lại.', 503); }
+  const contentType=r.headers.get('content-type')||'';
+  if(!contentType.includes('application/json')) throw new ApiError('Máy chủ Aivy chưa sẵn sàng. Vui lòng thử lại.', 503);
+  if(!r.ok){let message=`HTTP ${r.status}`;try{const d=await r.json() as {error?:string};message=d.error||message;}catch{}throw new ApiError(message,r.status);}
+  return r.json() as Promise<T>;
 }
-
 function Root(){
   const [session,setSession]=useState<SessionResponse|null|undefined>(undefined);
-  useEffect(()=>{api<SessionResponse>('/v1/auth/me').then(setSession).catch(()=>setSession(null));},[]);
+  const [error,setError]=useState('');
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{let active=true;setError('');setSession(undefined);
+    api<SessionResponse>('/v1/auth/me').then(value=>{if(active)setSession(value);}).catch(err=>{
+      if(!active)return;
+      if(err instanceof ApiError&&err.status===401)setSession(null);
+      else setError(err instanceof Error?err.message:'Không thể kết nối Aivy');
+    });return()=>{active=false;};
+  },[retry]);
+  if(error)return <div className="boot"><Sparkles size={28}/><b>Aivy tạm thời chưa sẵn sàng</b><span role="alert">{error}</span><button className="primary" onClick={()=>setRetry(n=>n+1)}>Thử lại</button></div>;
   if(session===undefined)return <div className="boot"><Sparkles size={28}/><b>Aivy Platform</b><span>Loading secure workspace…</span></div>;
   if(!session)return <Login onLogin={setSession}/>;
   return <App session={session} onLogout={()=>setSession(null)}/>;
@@ -35,7 +49,7 @@ function App({session,onLogout}:{session:SessionResponse;onLogout:()=>void}) {
   const workspace=useMemo(()=>session.workspaces.find(w=>w.id===workspaceId)||session.workspaces[0],[session.workspaces,workspaceId]);
   async function logout(){try{await api('/v1/auth/logout',{method:'POST'});}finally{onLogout();}}
   if(!workspace)return <div className="boot"><LockKeyhole/><b>No workspace access</b><span>Contact an organization owner.</span><button onClick={logout}>Sign out</button></div>;
-  return <div className="app"><aside className={mobile?'sidebar open':'sidebar'}><div className="brand"><div className="brandmark"><Sparkles size={19}/></div><div><b>Aivy</b><span>Platform</span></div><button className="mobile-close" onClick={()=>setMobile(false)}><X size={18}/></button></div><label className="workspace-select"><span>Workspace</span><div><div className="ws-icon">{workspace.name.slice(0,2).toUpperCase()}</div><select value={workspace.id} onChange={e=>setWorkspaceId(e.target.value)}>{session.workspaces.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select><ChevronDown size={16}/></div><small>{workspace.role||'member'} · {session.storageMode}</small></label><nav>{navigation.map(([name,Icon])=><button key={name} className={view===name?'nav active':'nav'} onClick={()=>{setView(name);setMobile(false)}}><Icon size={18}/><span>{name}</span>{name==='Aivy Chat'&&<i>AI</i>}</button>)}</nav><div className="sidebar-foot"><div className="secure"><LockKeyhole size={16}/><div><b>Approval mode</b><span>External actions require review</span></div></div><div className="user"><span>{initials(session.user.name)}</span><div><b>{session.user.name}</b><small>{workspace.role||'member'}</small></div><button title="Sign out" onClick={logout}><LogOut size={16}/></button></div></div></aside>{mobile&&<div className="scrim" onClick={()=>setMobile(false)}/>}<main><header><button className="mobile-menu" onClick={()=>setMobile(true)}><Menu size={20}/></button><div className="search"><Search size={17}/><input placeholder="Search workspace…"/><kbd>⌘ K</kbd></div><div className="top-status"><span className="dot"/>Production workspace</div></header><div className="content">{view==='Overview'?<Overview workspace={workspace} onOpen={setView}/>:view==='Aivy Chat'?<Chat workspace={workspace}/>:view==='Knowledge'?<Knowledge workspace={workspace}/>:view==='Agents'?<Agents workspace={workspace}/>:view==='Workflows'?<Workflows workspace={workspace}/>:view==='Governance'?<Governance workspace={workspace}/>:<Integrations/>}</div></main></div>;
+  return <div className="app"><aside className={mobile?'sidebar open':'sidebar'}><div className="brand"><div className="brandmark"><Sparkles size={19}/></div><div><b>Aivy</b><span>Platform</span></div><button className="mobile-close" onClick={()=>setMobile(false)}><X size={18}/></button></div><label className="workspace-select"><span>Workspace</span><div><div className="ws-icon">{workspace.name.slice(0,2).toUpperCase()}</div><select value={workspace.id} onChange={e=>setWorkspaceId(e.target.value)}>{session.workspaces.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select><ChevronDown size={16}/></div><small>{workspace.role||'member'} · {session.storageMode}</small></label><nav>{navigation.map(([name,Icon])=><button key={name} className={view===name?'nav active':'nav'} onClick={()=>{setView(name);setMobile(false)}}><Icon size={18}/><span>{name}</span>{name==='Aivy Chat'&&<i>AI</i>}</button>)}</nav><div className="sidebar-foot"><div className="secure"><LockKeyhole size={16}/><div><b>Approval mode</b><span>External actions require review</span></div></div><div className="user"><span>{initials(session.user.name)}</span><div><b>{session.user.name}</b><small>{workspace.role||'member'}</small></div><button title="Sign out" onClick={logout}><LogOut size={16}/></button></div></div></aside>{mobile&&<div className="scrim" onClick={()=>setMobile(false)}/>}<main><header><button className="mobile-menu" onClick={()=>setMobile(true)}><Menu size={20}/></button><div className="search"><Search size={17}/><input placeholder="Search workspace…"/><kbd>⌘ K</kbd></div><div className="top-status"><span className="dot"/>Production workspace</div></header><div className="content" key={workspace.id}>{view==='Overview'?<Overview workspace={workspace} onOpen={setView}/>:view==='Aivy Chat'?<Chat workspace={workspace}/>:view==='Knowledge'?<Knowledge workspace={workspace}/>:view==='Agents'?<Agents workspace={workspace}/>:view==='Workflows'?<Workflows workspace={workspace}/>:view==='Governance'?<Governance workspace={workspace}/>:<Integrations/>}</div></main></div>;
 }
 
 function Overview({workspace,onOpen}:{workspace:Workspace;onOpen:(v:View)=>void}){

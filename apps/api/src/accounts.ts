@@ -1,3 +1,4 @@
+import { env } from './config.js';
 import postgres from 'postgres';
 import { randomUUID } from 'node:crypto';
 import { hashPassword } from './auth.js';
@@ -8,13 +9,14 @@ export type RegisteredAccount = {
 };
 
 function database() {
-  const url = process.env.DATABASE_URL?.trim();
+  const url = env('DATABASE_URL')?.trim();
   if (!url) throw new Error('Registration requires persistent database storage');
   return postgres(url, {
-    max: 2,
+    max: 1,
+    prepare: env('AIVY_DB_PREPARE') !== 'false',
     idle_timeout: 10,
     connect_timeout: 15,
-    ssl: process.env.DATABASE_SSL === 'disable' ? false : 'require'
+    ssl: env('DATABASE_SSL') === 'disable' ? false : 'require'
   });
 }
 
