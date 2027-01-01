@@ -5,3 +5,8 @@ dist/
 !.env.example
 .DS_Store
 *.log
+
+# Supabase Edge generated API bundle
+/supabase/functions/aivy-gateway/app.generated.mjs
+
+*.tsbuildinfo

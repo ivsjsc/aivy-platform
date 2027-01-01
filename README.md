@@ -13,17 +13,17 @@ Read the [Fastify entry point](apps/api/src/index.ts) alongside [identity handli
 - Workspace context required for chat calls
 - Approval-first external action model and trace IDs
 - CI: typecheck + build
-- Railway API deployment configuration
-- Cloudflare Pages compatible web build + SPA fallback
+- Supabase Edge API deployed from the same Fastify source
+- Cloudflare Pages same-origin API proxy and SPA fallback
 
 ## Target deployment
 - Web: Cloudflare Pages
-- API / AI Gateway: Railway
+- API / AI Gateway: Supabase Edge Functions (Railway is now legacy)
 
 ## Local
 ```bash
 cp .env.example .env
-npm install
+npm ci
 npm run dev:api
 # second terminal
 npm run dev:web

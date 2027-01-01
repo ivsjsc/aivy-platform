@@ -63,6 +63,7 @@ export async function registerWebApp(app: FastifyInstance) {
       return reply.code(400).send('Bad request');
     }
 
+    if (pathname === '/v1' || pathname.startsWith('/v1/')) return reply.code(404).send({ error: 'API route not found' });
     const relative = pathname.replace(/^\/+/, '');
     let target = resolve(root, relative || 'index.html');
     if (!insideRoot(root, target)) return reply.code(403).send('Forbidden');
