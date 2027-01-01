@@ -1,15 +1,16 @@
+import { emailConfigured, newToken, normalizeEmail, sendAuthEmail, tokenHash, validEmail, validPassword, validToken } from './recovery.js';
 import { env, configureRuntime } from './config.js';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import { createHmac, randomUUID } from 'node:crypto';
 import type { ChatRequest, ChatResponse, LoginRequest, ProviderName, RegisterRequest } from '@aivy/contracts';
-import { createSessionToken, requireUser, requireWorkspace, verifyPassword } from './auth.js';
+import { createSessionToken, hashPassword, requireUser, requireWorkspace, verifyPassword } from './auth.js';
 import { registerAccount } from './accounts.js';
 import {
-  addKnowledge, addMessage, approveWorkflow, consumeLimit, createConversation, createWorkflow, getAgent,
+  addKnowledge, addMessage, approveWorkflow, consumeLimit, createAuthChallenge, createConversation, createWorkflow, getAgent,
   getUserByEmail, initStore, listAgents, listAudit, listConversations, listKnowledge,
-  listMessages, listWorkflows, listWorkspaces, retrieveKnowledge, storageMode, writeAudit
+  listMessages, listWorkflows, listWorkspaces, resetPasswordWithToken, retrieveKnowledge, storageMode, writeAudit
 } from './store.js';
 
 export async function createApp(runtime: Record<string,string> = {}) {
@@ -19,7 +20,7 @@ if (env('NODE_ENV') === 'production') {
   if (!env('DATABASE_URL')?.trim()) throw new Error('Persistent DATABASE_URL is required in production');
   if ((env('AIVY_SESSION_SECRET') || '').length < 32) throw new Error('AIVY_SESSION_SECRET is required in production');
 }
-const allowedOrigins = (env('AIVY_ALLOWED_ORIGINS') || (env('NODE_ENV') === 'production' ? 'https://aivy.ivstech.store' : 'http://localhost:5173')).split(',').map(v => v.trim()).filter(Boolean);
+const allowedOrigins = (env('AIVY_ALLOWED_ORIGINS') || (env('NODE_ENV') === 'production' ? 'https://aivy.ivstech.store,https://aivy-platform.pages.dev' : 'http://localhost:5173')).split(',').map(v => v.trim()).filter(Boolean);
 await app.register(cors, { origin: allowedOrigins.includes('*') ? true : allowedOrigins, credentials: !allowedOrigins.includes('*') });
 await app.register(cookie);
 app.setErrorHandler((error, request, reply) => {
@@ -41,10 +42,17 @@ app.addHook('onRequest', async (request, reply) => {
 });
 await initStore();
 
+async function queueAuthEmail(task:()=>Promise<void>, logFailure:()=>void) {
+  const pending=task().catch(logFailure);
+  // Supabase Edge waitUntil permits delivery after response, avoiding mail-latency account enumeration.
+  const runtime=(globalThis as typeof globalThis & {EdgeRuntime?: {waitUntil:(promise:Promise<void>)=>void}}).EdgeRuntime;
+  if(runtime?.waitUntil)runtime.waitUntil(pending);
+  else await pending;
+}
 function limitKey(value:string) {
   return createHmac('sha256', env('AIVY_SESSION_SECRET') || 'development-only').update(value).digest('hex');
 }
-const registrationEnabled = env('NODE_ENV') !== 'production' || env('AIVY_ALLOW_REGISTRATION') === 'true';
+const registrationEnabled = env('AIVY_ALLOW_REGISTRATION') === 'true' && emailConfigured();
 const dailyChatLimit = Number(env('AIVY_CHAT_DAILY_LIMIT') || 30);
 if (!Number.isSafeInteger(dailyChatLimit) || dailyChatLimit < 1 || dailyChatLimit > 1000) throw new Error('Invalid AIVY_CHAT_DAILY_LIMIT');
 
@@ -168,24 +176,61 @@ async function runProvider(input: ChatRequest, prompt: string, agentPrompt?: str
 }
 
 app.get('/health', async () => ({ status: 'ok', service: 'aivy-api', version: '0.4.0', provider: selectedProvider(), providerConfigured: selectedProvider() !== 'demo' && providerKeyAvailable(selectedProvider()), storage: storageMode(), authConfigured: (env('AIVY_SESSION_SECRET') || '').length >= 32, timestamp: new Date().toISOString() }));
-app.get('/v1/meta', async () => ({ platform: 'Aivy Platform', architecture: 'multi-tenant-workspace', capabilities: ['auth', 'registration', 'rbac', 'chat', 'conversation-history', 'knowledge-retrieval', 'agents', 'provider-fallback', 'approval-workflows', 'audit', 'integrations', 'governance'], registrationEnabled, approvalDefault: 'required-for-external-actions', storageMode: storageMode(), authMode: 'signed-session' }));
+app.get('/v1/meta', async () => ({ platform: 'Aivy Platform', architecture: 'multi-tenant-workspace', capabilities: ['auth', 'registration', 'rbac', 'chat', 'conversation-history', 'knowledge-retrieval', 'agents', 'provider-fallback', 'approval-workflows', 'audit', 'integrations', 'governance'], registrationEnabled, passwordRecoveryEmailEnabled:emailConfigured(), dailyChatLimit, approvalDefault: 'required-for-external-actions', storageMode: storageMode(), authMode: 'signed-session' }));
 
-app.post<{ Body: RegisterRequest }>('/v1/auth/register', async (request, reply) => {
+// Both request routes deliberately give the same response for unknown and known emails.
+app.post<{ Body: {email?:unknown} }>('/v1/auth/password/request', async (request,reply)=>{
+  if(!emailConfigured())return reply.code(503).send({error:'Gửi email đặt lại mật khẩu chưa được cấu hình. Vui lòng liên hệ quản trị viên.'});
+  const email=normalizeEmail(request.body?.email);
+  if(!validEmail(email))return reply.code(400).send({error:'Email không hợp lệ'});
+  if(await consumeLimit('reset-global',limitKey('reset-global'),3600,30) && await consumeLimit('reset-email',limitKey(email),3600,3)){
+    const user=await getUserByEmail(email);
+    if(user){
+      const token=newToken();
+      await createAuthChallenge({tokenHash:tokenHash(token),purpose:'password_reset',email,userId:user.id,delivery:'email',expiresAt:new Date(Date.now()+20*60*1000).toISOString()});
+      await queueAuthEmail(()=>sendAuthEmail(email,'password_reset',token),()=>request.log.warn('Password recovery email delivery failed'));
+    }
+  }
+  return reply.code(202).send({ok:true,message:'Nếu email thuộc tài khoản Aivy, hướng dẫn đặt lại mật khẩu sẽ được gửi.'});
+});
+app.post<{ Body:{token?:unknown;password?:unknown} }>('/v1/auth/password/reset',async(request,reply)=>{
+  const {token,password}=request.body||{};
+  if(!validToken(token)||!validPassword(password))return reply.code(400).send({error:'Liên kết không hợp lệ hoặc mật khẩu chưa đạt yêu cầu.'});
+  if(!await consumeLimit('reset-confirm-global',limitKey('reset-confirm-global'),3600,60)||!await consumeLimit('reset-confirm',limitKey(token),900,5))return reply.code(429).send({error:'Vui lòng thử lại sau.'});
+  if(!await resetPasswordWithToken(tokenHash(token),()=>hashPassword(password)))return reply.code(400).send({error:'Liên kết đã hết hạn, đã sử dụng hoặc không hợp lệ.'});
+  reply.clearCookie('aivy_session',{path:'/'});
+  return {ok:true};
+});
+app.post<{ Body:{email?:unknown} }>('/v1/auth/register/request',async(request,reply)=>{
+  if(!registrationEnabled)return reply.code(403).send({error:'Đăng ký mới hiện chỉ dành cho tài khoản được quản trị viên cấp.'});
+  const email=normalizeEmail(request.body?.email);
+  if(!validEmail(email))return reply.code(400).send({error:'Email không hợp lệ'});
+  if(await consumeLimit('verify-global',limitKey('verify-global'),3600,30)&&await consumeLimit('verify-email',limitKey(email),3600,3)&&!await getUserByEmail(email)){
+    const token=newToken();
+    await createAuthChallenge({tokenHash:tokenHash(token),purpose:'email_verification',email,delivery:'email',expiresAt:new Date(Date.now()+20*60*1000).toISOString()});
+    await queueAuthEmail(()=>sendAuthEmail(email,'email_verification',token),()=>request.log.warn('Registration verification email delivery failed'));
+  }
+  return reply.code(202).send({ok:true,message:'Nếu email đủ điều kiện, liên kết xác minh sẽ được gửi.'});
+});
+
+app.post<{ Body: RegisterRequest & {verificationToken?:unknown} }>('/v1/auth/register', async (request, reply) => {
   if (!registrationEnabled) return reply.code(403).send({error:'Đăng ký mới hiện chỉ dành cho tài khoản được quản trị viên cấp.'});
-  const name = request.body?.name?.trim() || '';
-  const email = request.body?.email?.trim().toLowerCase() || '';
-  const password = request.body?.password || '';
+  const name = typeof request.body?.name==='string'?request.body.name.trim():'';
+  const email = normalizeEmail(request.body?.email);
+  const password = typeof request.body?.password==='string'?request.body.password:'';
   if (name.length < 2 || name.length > 120) return reply.code(400).send({ error: 'Họ tên phải từ 2 đến 120 ký tự' });
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply.code(400).send({ error: 'Email không hợp lệ' });
   if (password.length > 256) return reply.code(400).send({ error: 'Mật khẩu quá dài' });
   if (password.length < 10) return reply.code(400).send({ error: 'Mật khẩu phải có ít nhất 10 ký tự' });
   if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) return reply.code(400).send({ error: 'Mật khẩu cần có cả chữ và số' });
   try {
-    const registered = await registerAccount(name, email, password);
+    if (!validToken(request.body?.verificationToken)) return reply.code(400).send({error:'Vui lòng xác minh email trước khi tạo tài khoản.'});
+    const registered = await registerAccount(name, email, password, tokenHash(request.body.verificationToken));
     const token = createSessionToken(registered.user.id, registered.user.email);
     reply.setCookie('aivy_session', token, { httpOnly: true, secure: env('NODE_ENV') === 'production', sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
     return reply.code(201).send({ user: registered.user, workspaces: [registered.workspace], storageMode: storageMode() });
   } catch (error) {
+    if (error instanceof Error && error.message === 'EMAIL_VERIFICATION_REQUIRED') return reply.code(400).send({error:'Liên kết xác minh email đã hết hạn, đã sử dụng hoặc không hợp lệ.'});
     if (error instanceof Error && error.message === 'EMAIL_EXISTS') return reply.code(409).send({ error: 'Email này đã được đăng ký' });
     request.log.error({ err: error }, 'registration failed');
     return reply.code(500).send({ error: 'Không thể tạo tài khoản lúc này' });
@@ -193,7 +238,7 @@ app.post<{ Body: RegisterRequest }>('/v1/auth/register', async (request, reply) 
 });
 
 app.post<{ Body: LoginRequest }>('/v1/auth/login', async (request, reply) => {
-  const email = request.body?.email?.trim().toLowerCase(); const password = request.body?.password || '';
+  const email = normalizeEmail(request.body?.email); const password = typeof request.body?.password==='string'?request.body.password:'';
   if (!email || !password || password.length > 256) return reply.code(400).send({ error: 'Email and password are required' });
   if (!await consumeLimit('login',limitKey(email),900,20)) return reply.code(429).header('retry-after','900').send({error:'Quá nhiều lần đăng nhập. Vui lòng thử lại sau.'});
   const user = await getUserByEmail(email);
@@ -201,7 +246,7 @@ app.post<{ Body: LoginRequest }>('/v1/auth/login', async (request, reply) => {
     await writeAudit({ userId: user?.id, action: 'auth.login.failed', targetType: 'user', targetId: user?.id });
     return reply.code(401).send({ error: 'Invalid email or password' });
   }
-  const token = createSessionToken(user.id, user.email);
+  const token = createSessionToken(user.id, user.email, 60*60*12, user.sessionVersion);
   reply.setCookie('aivy_session', token, { httpOnly: true, secure: env('NODE_ENV') === 'production', sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
   const workspaces = await listWorkspaces(user.id);
   await writeAudit({ userId: user.id, action: 'auth.login.success', targetType: 'user', targetId: user.id });

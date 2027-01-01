@@ -18,29 +18,81 @@ async function api<T>(path:string, init?:RequestInit):Promise<T>{
   if(!r.ok){let message=`HTTP ${r.status}`;try{const d=await r.json() as {error?:string};message=d.error||message;}catch{}throw new ApiError(message,r.status);}
   return r.json() as Promise<T>;
 }
+type RecoveryFragment = {reset?:string;verify?:string;email?:string};
+function readAuthFragment():RecoveryFragment{
+  const params=new URLSearchParams(location.hash.slice(1));
+  const reset=params.get('reset')||undefined,verify=params.get('verify')||undefined,email=params.get('email')||undefined;
+  if(reset||verify)history.replaceState(null,'',location.pathname+location.search);
+  return {reset,verify,email};
+}
 function Root(){
   const [session,setSession]=useState<SessionResponse|null|undefined>(undefined);
+  const [fragment,setFragment]=useState<RecoveryFragment>(readAuthFragment);
   const [error,setError]=useState('');
   const [retry,setRetry]=useState(0);
-  useEffect(()=>{let active=true;setError('');setSession(undefined);
+  useEffect(()=>{if(fragment.reset||fragment.verify)return;let active=true;setError('');setSession(undefined);
     api<SessionResponse>('/v1/auth/me').then(value=>{if(active)setSession(value);}).catch(err=>{
       if(!active)return;
       if(err instanceof ApiError&&err.status===401)setSession(null);
       else setError(err instanceof Error?err.message:'Không thể kết nối Aivy');
     });return()=>{active=false;};
-  },[retry]);
+  },[retry,fragment]);
+  if(fragment.reset||fragment.verify)return <Login key="recovery" fragment={fragment} onLogin={s=>{setSession(s);setFragment({});}} onFinish={()=>{setSession(null);setFragment({});}}/>;
   if(error)return <div className="boot"><Sparkles size={28}/><b>Aivy tạm thời chưa sẵn sàng</b><span role="alert">{error}</span><button className="primary" onClick={()=>setRetry(n=>n+1)}>Thử lại</button></div>;
   if(session===undefined)return <div className="boot"><Sparkles size={28}/><b>Aivy Platform</b><span>Loading secure workspace…</span></div>;
-  if(!session)return <Login onLogin={setSession}/>;
+  if(!session)return <Login onLogin={setSession} onFinish={()=>setSession(null)}/>;
   return <App session={session} onLogout={()=>setSession(null)}/>;
 }
 
-function Login({onLogin}:{onLogin:(s:SessionResponse)=>void}){
-  const [mode,setMode]=useState<'login'|'register'>('login');
-  const [name,setName]=useState('');const[email,setEmail]=useState('');const[password,setPassword]=useState('');const[confirm,setConfirm]=useState('');const[error,setError]=useState('');const[loading,setLoading]=useState(false);
-  function switchMode(next:'login'|'register'){setMode(next);setError('');setPassword('');setConfirm('');}
-  async function submit(e:FormEvent){e.preventDefault();setError('');if(mode==='register'&&password!==confirm){setError('Mật khẩu xác nhận chưa khớp');return;}setLoading(true);try{const path=mode==='register'?'/v1/auth/register':'/v1/auth/login';const body=mode==='register'?{name,email,password}:{email,password};onLogin(await api<SessionResponse>(path,{method:'POST',body:JSON.stringify(body)}));}catch(err){setError(err instanceof Error?err.message:'Authentication failed');}finally{setLoading(false)}}
-  return <div className="login-page"><div className="login-shell"><section className="login-brand"><div className="brandmark large"><Sparkles size={25}/></div><span className="eyebrow light">AIVY PLATFORM · IVS ECOSYSTEM</span><h1>AI workspace with<br/><em>control by design.</em></h1><p>Trợ lý AI, không gian tri thức và tự động hóa quy trình nghiệp vụ trong một lớp vận hành có phân quyền, phê duyệt và audit trail.</p></section><form className="login-card" onSubmit={submit}><span className="eyebrow">SECURE ACCESS</span><h2>{mode==='login'?'Đăng nhập Aivy':'Tạo tài khoản Aivy'}</h2><p>{mode==='login'?'Dùng tài khoản của bạn để vào workspace.':'Tài khoản mới được tạo kèm một Personal Workspace riêng tư.'}</p>{mode==='register'&&<label>Họ và tên<input value={name} onChange={e=>setName(e.target.value)} placeholder="Nguyễn Minh Triết" autoComplete="name"/></label>}<label>Email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@company.com" autoComplete="username"/></label><label>Mật khẩu<input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Ít nhất 10 ký tự, có chữ và số" autoComplete={mode==='register'?'new-password':'current-password'}/></label>{mode==='register'&&<label>Xác nhận mật khẩu<input type="password" value={confirm} onChange={e=>setConfirm(e.target.value)} placeholder="Nhập lại mật khẩu" autoComplete="new-password"/></label>}{error&&<div className="form-error">{error}</div>}<button className="primary login-submit" disabled={loading||!email||!password||(mode==='register'&&(!name||!confirm))}>{loading?'Đang xử lý…':mode==='login'?'Đăng nhập':'Tạo tài khoản'}</button><button className="secondary" type="button" onClick={()=>switchMode(mode==='login'?'register':'login')}>{mode==='login'?'Chưa có tài khoản? Đăng ký':'Đã có tài khoản? Đăng nhập'}</button><small>Phiên đăng nhập dùng HTTP-only signed cookie. Tài khoản tự đăng ký không được cấp quyền vào workspace IVS nếu chưa được mời.</small></form></div></div>;
+function Login({onLogin,onFinish,fragment={}}:{onLogin:(s:SessionResponse)=>void;onFinish:()=>void;fragment?:RecoveryFragment}){
+  type Mode='login'|'forgot'|'reset'|'register-request'|'register';
+  const [mode,setMode]=useState<Mode>(fragment.reset?'reset':fragment.verify?'register':'login');
+  const [email,setEmail]=useState(fragment.email||'');const [name,setName]=useState('');
+  const [password,setPassword]=useState('');const [confirm,setConfirm]=useState('');const [error,setError]=useState('');const [notice,setNotice]=useState('');const [loading,setLoading]=useState(false);
+  const [meta,setMeta]=useState<{registrationEnabled:boolean;passwordRecoveryEmailEnabled:boolean}|null>(null);
+  useEffect(()=>{api<typeof meta>('/v1/meta').then(setMeta).catch(()=>setMeta(null));},[]);
+  function switchMode(next:Mode){setMode(next);setError('');setNotice('');setPassword('');setConfirm('');}
+  const needsPassword=mode==='login'||mode==='reset'||mode==='register';
+  const needsConfirmation=mode==='reset'||mode==='register';
+  const needsEmail=mode!=='reset';
+  async function submit(e:FormEvent){
+    e.preventDefault();setError('');setNotice('');
+    if(needsConfirmation&&password!==confirm){setError('Mật khẩu xác nhận chưa khớp');return;}
+    setLoading(true);
+    try{
+      if(mode==='forgot'||mode==='register-request'){
+        const result=await api<{message:string}>(mode==='forgot'?'/v1/auth/password/request':'/v1/auth/register/request',{method:'POST',body:JSON.stringify({email})});
+        setNotice(result.message);return;
+      }
+      if(mode==='reset'){
+        await api('/v1/auth/password/reset',{method:'POST',body:JSON.stringify({token:fragment.reset,password})});
+        switchMode('login');setNotice('Đã đặt lại mật khẩu. Các phiên đăng nhập cũ đã hết hiệu lực.');return;
+      }
+      const path=mode==='register'?'/v1/auth/register':'/v1/auth/login';
+      const body=mode==='register'?{name,email,password,verificationToken:fragment.verify}:{email,password};
+      onLogin(await api<SessionResponse>(path,{method:'POST',body:JSON.stringify(body)}));
+    }catch(err){setError(err instanceof Error?err.message:'Không thể xác thực tài khoản');}
+    finally{setLoading(false)}
+  }
+  const titles:Record<Mode,string>={login:'Đăng nhập Aivy',forgot:'Quên mật khẩu?',reset:'Đặt lại mật khẩu', 'register-request':'Xác minh email',register:'Tạo tài khoản Aivy'};
+  const descriptions:Record<Mode,string>={login:'Dùng tài khoản của bạn để vào workspace.',forgot:'Nhập email của tài khoản để nhận liên kết khôi phục.',reset:'Tạo mật khẩu mới. Sau khi hoàn tất, các phiên cũ sẽ hết hiệu lực.', 'register-request':'Xác minh email trước khi tạo tài khoản.',register:'Hoàn tất thông tin tài khoản và Personal Workspace riêng tư.'};
+  const unavailable=mode==='forgot'&&meta?.passwordRecoveryEmailEnabled===false;
+  const buttonText:Record<Mode,string>={login:'Đăng nhập',forgot:'Gửi liên kết khôi phục',reset:'Đặt lại mật khẩu','register-request':'Gửi liên kết xác minh',register:'Tạo tài khoản'};
+  return <div className="login-page"><div className="login-shell">
+    <section className="login-brand"><div className="brandmark large"><Sparkles size={25}/></div><span className="eyebrow light">AIVY PLATFORM · IVS ECOSYSTEM</span><h1>AI workspace with<br/><em>control by design.</em></h1><p>Trợ lý AI, không gian tri thức và tự động hóa quy trình nghiệp vụ trong một lớp vận hành có phân quyền, phê duyệt và audit trail.</p></section>
+    <form className="login-card" onSubmit={submit}>
+      <span className="eyebrow">SECURE ACCESS</span><h2>{titles[mode]}</h2><p>{descriptions[mode]}</p>
+      {mode==='register'&&<label>Họ và tên<input value={name} onChange={e=>setName(e.target.value)} autoComplete="name" required/></label>}
+      {needsEmail&&<label>Email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@company.com" autoComplete="username" required={true}/></label>}
+      {needsPassword&&<label>Mật khẩu<input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Ít nhất 10 ký tự, có chữ và số" autoComplete={needsConfirmation?'new-password':'current-password'} required maxLength={256}/></label>}
+      {needsConfirmation&&<label>Xác nhận mật khẩu<input type="password" value={confirm} onChange={e=>setConfirm(e.target.value)} autoComplete="new-password" required maxLength={256}/></label>}
+      {unavailable&&<p role="status">Gửi email khôi phục chưa hoạt động. Vui lòng liên hệ quản trị viên để nhận liên kết dùng một lần.</p>}
+      {notice&&<p role="status" className="auth-notice">{notice}</p>}
+      {error&&<div className="form-error" role="alert">{error}</div>}
+      <button className="primary login-submit" disabled={loading||unavailable||(needsEmail&&!email)||(needsPassword&&!password)||(needsConfirmation&&!confirm)||(mode==='register'&&!name)}>{loading?'Đang xử lý…':buttonText[mode]}</button>
+      {mode==='login'?<><button className="secondary" type="button" onClick={()=>switchMode('forgot')}>Quên mật khẩu?</button>{meta?.registrationEnabled&&<button className="secondary" type="button" onClick={()=>switchMode('register-request')}>Chưa có tài khoản? Đăng ký</button>}</>:<button className="secondary" type="button" onClick={()=>{if(fragment.reset||fragment.verify)onFinish();else switchMode('login')}}>Quay lại đăng nhập</button>}
+      <small>Liên kết xác minh và khôi phục chỉ sử dụng một lần, hết hạn sau 20 phút. Tài khoản mới không được tự động cấp quyền IVS.</small>
+    </form></div></div>;
 }
 
 function App({session,onLogout}:{session:SessionResponse;onLogout:()=>void}) {

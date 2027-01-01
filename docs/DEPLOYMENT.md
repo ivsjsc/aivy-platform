@@ -33,3 +33,11 @@
 - Monitor Supabase free tier usage, inactivity pausing, gateway invocation quota, provider usage and errors. Optional provider API costs are separate from hosting.
 - Rate buckets may be pruned periodically by an administrator after retention review; don't truncate or delete business records.
 - To roll back the deployment, point the frontend to the last verified backend; retain the existing database and old runtime identity. Do not drop tables or revoke the old runtime role.
+
+## Password recovery and verified registration
+- Existing custom Aivy accounts are retained. Migration `004_aivy_auth_recovery.sql` adds per-user session versions and a private challenge table with RLS. Apply it before deploying the refreshed Edge bundle.
+- Reset/verification links use cryptographically random 32-byte tokens, SHA-256 digests in PostgreSQL, 20-minute expiration, one-time consumption, and a fragment rather than a URL query. Reset updates the password hash, increments the user's session version and consumes all outstanding reset links atomically. It never changes workspace membership.
+- `AIVY_EMAIL_API_KEY` and `AIVY_EMAIL_FROM` are server-side Edge secrets for the verified Resend sending identity. Set `AIVY_PUBLIC_ORIGIN` to the active, verified Aivy frontend; currently `https://aivy-platform.pages.dev`. Test email delivery before enabling `AIVY_ALLOW_REGISTRATION=true`. Never put provider keys in browser or Git.
+- Email endpoints return the same result for eligible and unknown recipients, and rate limits are persistent. Registration requires an unexpired, unused email verification token bound to the submitted email; no workspace membership is inherited from an existing IVS account.
+- Without configured email delivery, recovery UI explains that the administrator must provide a one-time link. An authorized operator may issue a digest-only `owner_verified` password-reset challenge for an independently verified account owner. Never send the token to a third party or reveal it in logs, SQL results, source control, or public messages. A manual recovery link does not mark the email as verified.
+- AI usage is capped persistently by account (default 30 chat requests per UTC day; configure `AIVY_CHAT_DAILY_LIMIT`). Do not open public registration until the mail sender and provider budget are verified.

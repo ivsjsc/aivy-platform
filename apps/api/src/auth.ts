@@ -5,7 +5,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Role } from '@aivy/contracts';
 import { getMembershipRole, getUserById } from './store.js';
 
-export type SessionPayload = { userId: string; email: string; exp: number };
+export type SessionPayload = { userId: string; email: string; exp: number; version?: number };
 
 const roleRank: Record<Role, number> = { viewer: 1, member: 2, admin: 3, owner: 4 };
 
@@ -30,8 +30,8 @@ export function verifyPassword(password: string, encoded: string) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function createSessionToken(userId: string, email: string, ttlSeconds = 60 * 60 * 12) {
-  const payload: SessionPayload = { userId, email, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+export function createSessionToken(userId: string, email: string, ttlSeconds = 60 * 60 * 12, version = 0) {
+  const payload: SessionPayload = { userId, email, version, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = createHmac('sha256', secret()).update(body).digest('base64url');
   return `${body}.${sig}`;
@@ -62,7 +62,7 @@ export async function requireUser(request: FastifyRequest, reply: FastifyReply) 
   const session = parseSessionToken(getRequestToken(request));
   if (!session) { reply.code(401).send({ error: 'Authentication required' }); return null; }
   const user = await getUserById(session.userId);
-  if (!user) { reply.code(401).send({ error: 'Session user no longer exists' }); return null; }
+  if (!user || (session.version ?? 0) !== user.sessionVersion) { reply.code(401).send({ error: 'Phiên đăng nhập hết hiệu lực. Vui lòng đăng nhập lại.' }); return null; }
   return { session, user };
 }
 

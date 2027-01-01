@@ -22,3 +22,4 @@ jobs:
       - run: npm run build
       - run: npm run build:edge
       - run: node scripts/test-edge.mjs
+      - run: deno run --allow-all tests/auth-recovery.test.mjs
